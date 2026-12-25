@@ -75,6 +75,9 @@ final class JsonFile
     /** Whether {@see save()} was called while that write was in flight. */
     private bool $dirty = false;
 
+    /** Monotonic write generation, incremented on each {@see write()} and {@see flush()}. */
+    private int $generation = 0;
+
     public function __construct(private readonly string $path, ?Filesystem $filesystem = null)
     {
         $this->filesystem = $filesystem ?? Filesystem::create();
@@ -168,8 +171,14 @@ final class JsonFile
         // save would think one was still in flight and never run.
         $deferred = new Deferred();
         $this->writing = $deferred->promise();
+        $gen = ++$this->generation;
 
-        $this->write()->then(function (bool $ok) use ($deferred): void {
+        $this->write($gen)->then(function (bool $ok) use ($deferred, $gen): void {
+            if ($this->generation !== $gen) {
+                $deferred->resolve($ok);
+
+                return;
+            }
             $this->writing = null;
 
             if ($this->dirty) {
@@ -206,6 +215,7 @@ final class JsonFile
             return true;
         }
 
+        $this->generation++;
         $this->writing = null;
         $this->dirty = false;
 
@@ -216,7 +226,7 @@ final class JsonFile
 
         Filesystem::ensureDirectory(\dirname($this->path));
 
-        $tmp = $this->path . '.' . getmypid() . '.tmp';
+        $tmp = $this->path . '.' . getmypid() . '.flush.tmp';
 
         if (! Filesystem::writeDurably($tmp, $json) || ! Filesystem::move($tmp, $this->path)) {
             @unlink($tmp);
@@ -224,7 +234,7 @@ final class JsonFile
             return false;
         }
 
-        $backupTmp = $this->path . '.' . getmypid() . '.bak.tmp';
+        $backupTmp = $this->path . '.' . getmypid() . '.flush.bak.tmp';
 
         if (Filesystem::writeDurably($backupTmp, $json)) {
             Filesystem::move($backupTmp, $this->path . self::BACKUP_SUFFIX);
@@ -243,7 +253,7 @@ final class JsonFile
      * module stashing a non-UTF-8 string, say — so a bad value never truncates
      * the state.
      */
-    private function write(): PromiseInterface
+    private function write(int $gen): PromiseInterface
     {
         $json = self::encode($this->pending);
         if ($json === null) {
@@ -254,17 +264,20 @@ final class JsonFile
 
         $tmp = $this->path . '.' . getmypid() . '.tmp';
 
-        return $this->filesystem->write($tmp, $json)->then(function (bool $written) use ($tmp, $json): PromiseInterface {
-            if (! $written || ! Filesystem::move($tmp, $this->path)) {
+        return $this->filesystem->write($tmp, $json)->then(function (bool $written) use ($tmp, $json, $gen): PromiseInterface {
+            if ($this->generation !== $gen || ! $written || ! Filesystem::move($tmp, $this->path)) {
                 return $this->filesystem->delete($tmp)->then(static fn (): bool => false);
             }
 
             $backupTmp = $this->path . '.' . getmypid() . '.bak.tmp';
 
-            return $this->filesystem->write($backupTmp, $json)->then(function (bool $ok) use ($backupTmp): bool {
-                if ($ok) {
-                    Filesystem::move($backupTmp, $this->path . self::BACKUP_SUFFIX);
+            return $this->filesystem->write($backupTmp, $json)->then(function (bool $ok) use ($backupTmp, $gen): bool {
+                if ($this->generation !== $gen || ! $ok) {
+                    @unlink($backupTmp);
+
+                    return $this->generation === $gen ? true : false;
                 }
+                Filesystem::move($backupTmp, $this->path . self::BACKUP_SUFFIX);
 
                 return true;
             });

@@ -161,6 +161,17 @@ final class MeshAuditTrail
             ];
         }
 
+        if (is_dir($this->logPath)) {
+            return [
+                'ok' => false,
+                'entries_verified' => 0,
+                'head_hash' => SignedAuditLog::GENESIS_HASH,
+                'signer_peer_id' => $this->identity->peerId,
+                'provenance' => Provenance::Measured->value,
+                'error' => 'Audit log target must be a file, not a directory.',
+            ];
+        }
+
         if (! is_file($this->logPath)) {
             return [
                 'ok' => true,

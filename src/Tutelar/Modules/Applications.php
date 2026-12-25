@@ -264,6 +264,10 @@ final class Applications implements Module
         $request->approve()->then(
             function () use ($bot, $guild, $guildId, $request, $requestId): void {
                 $this->remember($this->actioned, $requestId);
+                $this->audit?->record('system', 'applications.auto_approve', 'control', 'ok', [
+                    'guild_id' => $guildId,
+                    'request_id' => $requestId,
+                ]);
                 $this->announce($bot, $guild, $guildId, $request, [], true);
             },
             function (\Throwable $e) use ($bot, $guild, $guildId, $request): void {
@@ -435,7 +439,8 @@ final class Applications implements Module
                     $line = $approve
                         ? "✅ Approved by <@{$actor}>."
                         : "⛔ Denied by <@{$actor}>." . ($reason !== null ? " Reason: {$reason}" : '');
-                    $interaction->message?->edit(Tutelar::reply(false)->setContent($line)->addComponent(self::buttons($requestId, true)));
+                    $interaction->message?->edit(Tutelar::reply(false)->setContent($line)->addComponent(self::buttons($requestId, true)))
+                        ->then(null, static fn() => null);
 
                     return $interaction->updateOriginalResponse(Tutelar::reply(false)->setContent($approve ? 'Application approved.' : 'Application denied.'));
                 },

@@ -33,6 +33,7 @@ use Discord\Parts\OAuth\Application;
 use Discord\Parts\User\Member;
 use Discord\WebSockets\Event;
 use React\Promise\PromiseInterface;
+use Tutelar\Mesh\MeshAuditTrail;
 use Tutelar\Moderation\Duration;
 use Tutelar\Support\Permissions;
 use Tutelar\Support\Text;
@@ -77,6 +78,7 @@ final class ModPanel implements Module
     public function __construct(
         private readonly Moderation $moderation,
         private readonly ?Tickets $tickets = null,
+        private readonly ?MeshAuditTrail $audit = null,
     ) {}
 
     public function name(): string
@@ -279,7 +281,7 @@ final class ModPanel implements Module
             return $ci->respondWithMessage(Tutelar::reply(false)->setContent('You need a moderator permission to void a case.'), true);
         }
 
-        $voided = $this->moderation->voidCase($guild, $caseId);
+        $voided = $this->moderation->voidCase($guild, $caseId, (string) ($ci->user->id ?? ''));
 
         return $ci->updateMessage($this->history($bot, $guild, $targetId, $voided !== null
             ? "🗑️ Case #{$caseId} voided."
@@ -304,7 +306,7 @@ final class ModPanel implements Module
             return $ci->respondWithMessage($this->history($bot, $guild, $targetId, null), true);
         }
 
-        $refusal = $this->moderation->guardMember($guild, $ci->member instanceof Member ? $ci->member : null, $targetId, allowAbsent: $action === 'unban');
+        $refusal = $this->moderation->guardMember($guild, $ci->member instanceof Member ? $ci->member : null, $targetId, allowAbsent: $action === 'unban' || $action === 'ban');
         if ($refusal !== null) {
             return $ci->respondWithMessage(Tutelar::reply(false)->setContent($refusal), true);
         }
@@ -355,10 +357,11 @@ final class ModPanel implements Module
     {
         $seconds = null;
         if ($action === 'timeout') {
-            $seconds = Duration::toSeconds((string) $duration);
-            if ($seconds === null || $seconds < 1) {
-                return $interaction->respondWithMessage(Tutelar::reply(false)->setContent("Couldn't read the duration \"{$duration}\". Try `10m`, `2h`, `1d`."), true);
+            $parsed = self::resolveTimeoutSeconds((string) $duration);
+            if ($parsed['error'] !== null) {
+                return $interaction->respondWithMessage(Tutelar::reply(false)->setContent($parsed['error']), true);
             }
+            $seconds = $parsed['seconds'];
         }
 
         $modId = (string) ($interaction->user->id ?? '');
@@ -378,6 +381,26 @@ final class ModPanel implements Module
                 true,
             ),
         );
+    }
+
+    /**
+     * Parse a modal timeout duration safely without throwing on malformed input.
+     *
+     * @return array{seconds: ?int, error: ?string}
+     */
+    public static function resolveTimeoutSeconds(string $duration): array
+    {
+        try {
+            $seconds = Duration::toSeconds($duration);
+        } catch (\InvalidArgumentException $e) {
+            return ['seconds' => null, 'error' => $e->getMessage()];
+        }
+
+        if ($seconds === null || $seconds < 1) {
+            return ['seconds' => null, 'error' => "Couldn't read the duration \"{$duration}\". Try `10m`, `2h`, `1d`."];
+        }
+
+        return ['seconds' => $seconds, 'error' => null];
     }
 
     /**
@@ -578,6 +601,12 @@ final class ModPanel implements Module
         $modMention = '<@' . ($ci->user->id ?? '?') . '>';
 
         if ($action === 'dismiss') {
+            $this->audit?->record((string) ($ci->user->id ?? ''), 'modpanel.report.dismiss', 'control', 'ok', [
+                'guild_id' => (string) $guild->id,
+                'message_id' => $messageId,
+                'author_id' => $authorId,
+            ]);
+
             return $ci->updateMessage($this->reportPanel($this->resolvedCard($guild, $authorId, $channelId, $messageId, "🚫 Dismissed by {$modMention}")));
         }
 
@@ -612,10 +641,11 @@ final class ModPanel implements Module
 
                 $seconds = null;
                 if ($action === 'timeout') {
-                    $seconds = Duration::toSeconds($duration);
-                    if ($seconds === null || $seconds < 1) {
-                        return $modalI->respondWithMessage(Tutelar::reply(false)->setContent("Couldn't read the duration \"{$duration}\"."), true);
+                    $parsed = self::resolveTimeoutSeconds($duration);
+                    if ($parsed['error'] !== null) {
+                        return $modalI->respondWithMessage(Tutelar::reply(false)->setContent($parsed['error']), true);
                     }
+                    $seconds = $parsed['seconds'];
                 }
 
                 return $this->moderation->actOnMember($bot, $guild, $action, $authorId, (string) ($modalI->user->id ?? ''), $reason, $seconds)->then(

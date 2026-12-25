@@ -25,6 +25,7 @@ use Discord\Repository\Interaction\GlobalCommandRepository;
 use React\Promise\PromiseInterface;
 use Tutelar\Mesh\MeshRuntime;
 use Tutelar\Mesh\RigmeshBridge;
+use Tutelar\Moderation\CaseBook;
 use Tutelar\Support\Permissions;
 use Tutelar\Support\Text;
 use Tutelar\Tutelar;
@@ -49,7 +50,10 @@ final class MeshModule implements Module
 
     private ?float $lastLatencyMs = null;
 
-    public function __construct(private readonly MeshRuntime $runtime) {}
+    public function __construct(
+        private readonly MeshRuntime $runtime,
+        private readonly ?CaseBook $caseBook = null,
+    ) {}
 
     public function name(): string
     {
@@ -313,7 +317,7 @@ final class MeshModule implements Module
                 ->addFieldValues(...Text::field(
                     'Local Daemon IPC',
                     $online
-                        ? '🟢 online · peer `' . PrivacySanitizer::sanitizeString((string) ($node['peer_id'] ?? '?')) . '` · OS `' . (string) ($node['os_env'] ?? '?') . '`'
+                        ? '🟢 online · peer `' . PrivacySanitizer::sanitizeString((string) ($node['peer_id'] ?? '?')) . '` · OS `' . PrivacySanitizer::sanitizeString((string) ($node['os_env'] ?? '?')) . '`'
                         : '🟡 offline · ' . PrivacySanitizer::sanitizeString((string) ($node['error'] ?? 'daemon unreachable')),
                     false,
                 ))
@@ -415,6 +419,7 @@ final class MeshModule implements Module
     private function handleBackup(Tutelar $bot, Interaction $interaction, string $userId): PromiseInterface
     {
         $bot->getStore()->flush();
+        $this->caseBook?->flush();
         $result = $this->runtime->runBackup();
         $ok = ($result['ok'] ?? false) === true;
         $this->runtime->auditTrail()->record($userId, 'mesh.backup', 'storage_write', $ok ? 'ok' : 'error', [

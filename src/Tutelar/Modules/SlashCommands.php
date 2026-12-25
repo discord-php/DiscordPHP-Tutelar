@@ -132,7 +132,7 @@ final class SlashCommands implements Module
         $user = $resolved?->users?->get('id', $targetId)
             ?? $bot->users->get('id', $targetId)
             ?? ($isSelf ? $interaction->user : null);
-        $member = $resolved?->members?->first()
+        $member = $resolved?->members?->get('id', $targetId)
             ?? $interaction->guild?->members?->get('id', $targetId)
             ?? ($isSelf && $interaction->member instanceof Member ? $interaction->member : null);
 

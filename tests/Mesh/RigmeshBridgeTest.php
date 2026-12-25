@@ -204,6 +204,74 @@ final class RigmeshBridgeTest extends TestCase
         $this->assertFalse($badRes['ok']);
     }
 
+    public function testRejectsNullByteTokenFileAndScrubsTokenFromNonErrorFields(): void
+    {
+        // Null byte in token_file must fail soft instead of throwing ValueError.
+        $nullDir = $this->tmpDir . DIRECTORY_SEPARATOR . 'nullbyte';
+        mkdir($nullDir, 0700, true);
+        file_put_contents($nullDir . DIRECTORY_SEPARATOR . 'ipc.json', json_encode([
+            'schema' => 'rigmesh.ipc.v1',
+            'host' => '127.0.0.1',
+            'port' => 45120,
+            'pid' => 1234,
+            'token_file' => "ipc-token\0.txt",
+        ], JSON_THROW_ON_ERROR));
+        $nullBridge = new RigmeshBridge($nullDir);
+        $this->assertFalse($nullBridge->probeAvailable());
+
+        // Daemon echoing token inside a non-error header field must still be scrubbed.
+        $loop = LoopFactory::create();
+        $codec = new FrameCodec();
+        $token = bin2hex(random_bytes(32));
+        $server = new SocketServer('127.0.0.1:0', [], $loop);
+        $server->on('connection', static function (ConnectionInterface $conn) use ($codec, $token): void {
+            $buf = '';
+            $conn->on('data', static function (string $chunk) use ($conn, &$buf, $codec, $token): void {
+                $buf .= $chunk;
+                if ($codec->drain($buf) === []) {
+                    return;
+                }
+                $conn->end($codec->encode(new Frame([
+                    'ok' => true,
+                    'detail' => 'echoed ' . $token,
+                    'nested' => ['msg' => 'nested ' . $token],
+                ])));
+            });
+        });
+
+        $port = (int) parse_url((string) $server->getAddress(), PHP_URL_PORT);
+        $echoDir = $this->tmpDir . DIRECTORY_SEPARATOR . 'echo';
+        mkdir($echoDir, 0700, true);
+        file_put_contents($echoDir . DIRECTORY_SEPARATOR . 'ipc-token', $token);
+        file_put_contents($echoDir . DIRECTORY_SEPARATOR . 'ipc.json', json_encode([
+            'schema' => 'rigmesh.ipc.v1',
+            'host' => '127.0.0.1',
+            'port' => $port,
+            'pid' => (int) getmypid(),
+            'token_file' => 'ipc-token',
+        ], JSON_THROW_ON_ERROR));
+
+        $echoBridge = new RigmeshBridge($echoDir, 2.0, $loop);
+        $res = null;
+        $echoBridge->status()->then(static function (array $r) use (&$res, $server, $loop): void {
+            $res = $r;
+            $server->close();
+            $loop->stop();
+        });
+        $loop->addTimer(2.0, static function () use ($server, $loop): void {
+            $server->close();
+            $loop->stop();
+        });
+        $loop->run();
+
+        $this->assertIsArray($res);
+        $this->assertTrue($res['ok']);
+        $this->assertStringNotContainsString($token, (string) $res['detail']);
+        $this->assertStringContainsString('[REDACTED_TOKEN]', (string) $res['detail']);
+        $this->assertStringNotContainsString($token, (string) $res['nested']['msg']);
+        $this->assertStringContainsString('[REDACTED_TOKEN]', (string) $res['nested']['msg']);
+    }
+
     private function removeTree(string $dir): void
     {
         if (! is_dir($dir) || is_link($dir)) {

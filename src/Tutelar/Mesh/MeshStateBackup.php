@@ -88,6 +88,10 @@ final class MeshStateBackup
             }
 
             $stageDir = $this->join($stagingRoot, $id);
+            $this->assertSafeDir($stageDir);
+            if (is_dir($stageDir)) {
+                $this->removeTree($stageDir);
+            }
             $this->ensureDir($stageDir);
 
             $included = [];
@@ -223,6 +227,7 @@ final class MeshStateBackup
         $probeBackupDir = $this->join($tmpRoot, 'store');
 
         try {
+            $this->assertSafeDir($this->backupDir);
             $this->ensureDir($sourceDir);
             $this->ensureDir($probeBackupDir);
 

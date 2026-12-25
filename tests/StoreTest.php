@@ -124,6 +124,17 @@ final class StoreTest extends TestCase
         $this->assertSame('Welcome, {user}!', (new Store($this->path))->moduleGet('greeter', 'template'));
     }
 
+    public function testModuleSetNullRemovesKeyInsteadOfKeepingTombstone(): void
+    {
+        $store = new Store($this->path);
+        $store->moduleSet('tickets', '123', ['seq' => 1]);
+        $store->moduleSet('tickets', '123', null);
+
+        $this->assertNull($store->moduleGet('tickets', '123'));
+        $this->assertArrayNotHasKey('123', $store->toArray()['modules']['tickets'] ?? []);
+        $this->assertArrayNotHasKey('123', (new Store($this->path))->toArray()['modules']['tickets'] ?? []);
+    }
+
     public function testWritesAreAtomicAndLeaveNoTempFile(): void
     {
         $store = new Store($this->path);

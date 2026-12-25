@@ -85,6 +85,27 @@ final class MeshStateBackupTest extends TestCase
         $this->assertTrue($self['state_backed_up']);
     }
 
+    public function testReusedCheckpointIdDiscardsStaleStagingFiles(): void
+    {
+        $src = $this->tmpDir . DIRECTORY_SEPARATOR . 'src2';
+        $bak = $this->tmpDir . DIRECTORY_SEPARATOR . 'backups2';
+        mkdir($src, 0700, true);
+        $staleDir = $bak . DIRECTORY_SEPARATOR . 'staging' . DIRECTORY_SEPARATOR . 'chk-reuse';
+        mkdir($staleDir, 0700, true);
+        file_put_contents($staleDir . DIRECTORY_SEPARATOR . 'stale-leftover.txt', 'must-not-be-committed');
+
+        $statePath = $src . DIRECTORY_SEPARATOR . 'state.json';
+        file_put_contents($statePath, '{"clean":true}');
+
+        $backup = new MeshStateBackup($bak, 'backup-test-peer', 4_194_304);
+        $res = $backup->backup(['state.json' => $statePath], 'chk-reuse');
+
+        $this->assertTrue($res['ok']);
+        $chkDir = $bak . DIRECTORY_SEPARATOR . 'checkpoints' . DIRECTORY_SEPARATOR . 'chk-reuse';
+        $this->assertFileExists($chkDir . DIRECTORY_SEPARATOR . 'state.json');
+        $this->assertFileDoesNotExist($chkDir . DIRECTORY_SEPARATOR . 'stale-leftover.txt');
+    }
+
     private function removeTree(string $dir): void
     {
         if (! is_dir($dir) || is_link($dir)) {

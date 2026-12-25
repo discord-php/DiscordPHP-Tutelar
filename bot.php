@@ -87,7 +87,10 @@ require is_file(__DIR__ . '/vendor/autoload.php') ? __DIR__ . '/vendor/autoload.
             continue;
         }
         [$name, $value] = array_map('trim', explode('=', $line, 2));
-        $value = preg_replace('/^([\'"])(.*)\1$/', '$2', $value); // strip matching surrounding quotes
+        if ($name === '') {
+            continue;
+        }
+        $value = preg_replace('/^([\'"])(.*)\1$/', '$2', $value) ?? $value; // strip matching surrounding quotes
         if (getenv($name) === false) {
             putenv("{$name}={$value}");
             $_ENV[$name] = $value;
@@ -155,7 +158,7 @@ $caseBook = new CaseBook($moderationPath, $filesystem);
 $bot->addStartupWarnings('moderation history', $caseBook->warnings());
 
 $moderation = new Moderation($caseBook, $auditTrail);
-$tickets = new Tickets($moderation);
+$tickets = new Tickets($moderation, $auditTrail);
 
 $bot
     ->addModule(new PresenceRotator())
@@ -167,9 +170,9 @@ $bot
     ->addModule(new MemberJson())
     ->addModule($moderation)
     ->addModule($tickets)
-    ->addModule(new ModPanel($moderation, $tickets))
+    ->addModule(new ModPanel($moderation, $tickets, $auditTrail))
     ->addModule(new EventLogger())
-    ->addModule(new MeshModule($meshRuntime));
+    ->addModule(new MeshModule($meshRuntime, $caseBook));
 
 $cleanedUp = false;
 $shutdown = static function () use (&$cleanedUp, $store, $caseBook, $meshRuntime, $logger): void {

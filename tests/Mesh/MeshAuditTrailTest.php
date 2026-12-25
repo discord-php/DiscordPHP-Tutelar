@@ -84,6 +84,20 @@ final class MeshAuditTrailTest extends TestCase
         $this->assertFalse($trail->verify()['ok']);
     }
 
+    public function testVerifyFailsIfLogPathIsReplacedByDirectory(): void
+    {
+        $logPath = $this->tmpDir . DIRECTORY_SEPARATOR . 'audit-dir.jsonl';
+        $idPath = $this->tmpDir . DIRECTORY_SEPARATOR . 'identity-dir.json';
+
+        $trail = MeshAuditTrail::create($logPath, $idPath);
+        $this->assertTrue($trail->isAvailable());
+
+        mkdir($logPath, 0700, true);
+        $verify = $trail->verify();
+        $this->assertFalse($verify['ok']);
+        $this->assertStringContainsString('directory', (string) ($verify['error'] ?? ''));
+    }
+
     private function removeTree(string $dir): void
     {
         if (! is_dir($dir) || is_link($dir)) {
