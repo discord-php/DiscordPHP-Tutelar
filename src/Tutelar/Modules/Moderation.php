@@ -26,6 +26,7 @@ use Discord\Parts\OAuth\Application;
 use Discord\Parts\User\Member;
 use Discord\Repository\Interaction\GlobalCommandRepository;
 use React\Promise\PromiseInterface;
+use Tutelar\Mesh\MeshAuditTrail;
 use Tutelar\Moderation\CaseBook;
 use Tutelar\Moderation\Duration;
 use Tutelar\Support\Mention;
@@ -81,7 +82,10 @@ final class Moderation implements Module
     /** How often the scheduled-reversal sweep runs. */
     private const SWEEP_SECONDS = 30;
 
-    public function __construct(private readonly CaseBook $cases) {}
+    public function __construct(
+        private readonly CaseBook $cases,
+        private readonly ?MeshAuditTrail $audit = null,
+    ) {}
 
     public function name(): string
     {
@@ -348,13 +352,19 @@ final class Moderation implements Module
     private function editReason(Tutelar $bot, Interaction $i, Guild $guild, int $caseId, string $text): PromiseInterface
     {
         $ok = $this->cases->setReason($guild->id, $caseId, $text);
+        if ($ok) {
+            $this->audit?->record((string) ($i->user->id ?? ''), 'mod.reason', 'control', 'ok', [
+                'guild_id' => (string) $guild->id,
+                'case_id' => $caseId,
+            ]);
+        }
 
         return $i->respondWithMessage(Tutelar::reply(false)->setContent($ok ? "✅ Case #{$caseId} reason updated." : "No case #{$caseId} in this server."), true);
     }
 
     private function delCase(Tutelar $bot, Interaction $i, Guild $guild, int $caseId): PromiseInterface
     {
-        $voided = $this->voidCase($guild, $caseId);
+        $voided = $this->voidCase($guild, $caseId, (string) ($i->user->id ?? ''));
 
         return $i->respondWithMessage(
             Tutelar::reply(false)->setContent($voided !== null ? "🗑️ Case #{$caseId} voided." : "No case #{$caseId} in this server."),
@@ -370,7 +380,7 @@ final class Moderation implements Module
      * Shared with {@see ModPanel}'s history view so a warning deleted from a
      * button behaves exactly like `/mod delwarn`.
      */
-    public function voidCase(Guild $guild, int $caseId): ?array
+    public function voidCase(Guild $guild, int $caseId, string $actorId = 'system'): ?array
     {
         $case = $this->cases->get($guild->id, $caseId);
         if ($case === null || ! $this->cases->remove($guild->id, $caseId)) {
@@ -380,6 +390,12 @@ final class Moderation implements Module
         if (($case['type'] ?? '') === 'ban') {
             $this->cases->clearReversal($guild->id, (string) $case['user']);
         }
+
+        $this->audit?->record($actorId, 'mod.void', 'control', 'ok', [
+            'guild_id' => (string) $guild->id,
+            'case_id' => $caseId,
+            'case_type' => (string) ($case['type'] ?? ''),
+        ]);
 
         return $case;
     }
@@ -792,6 +808,13 @@ final class Moderation implements Module
 
     private function postCase(Tutelar $bot, Guild $guild, array $case): void
     {
+        $this->audit?->record((string) ($case['mod'] ?? 'system'), 'mod.' . (string) ($case['type'] ?? 'case'), 'control', 'ok', [
+            'guild_id' => (string) $guild->id,
+            'case_id' => (int) ($case['id'] ?? 0),
+            'case_type' => (string) ($case['type'] ?? ''),
+            'target_id' => (string) ($case['user'] ?? ''),
+        ]);
+
         $channelId = $bot->guild($guild->id)->channel('modlog') ?? $bot->guild($guild->id)->channel('log');
         if ($channelId === null) {
             return;

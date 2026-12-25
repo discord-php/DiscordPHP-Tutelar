@@ -30,6 +30,7 @@ use Discord\Parts\Interactions\Interaction;
 use Discord\Parts\OAuth\Application;
 use Discord\WebSockets\Event;
 use React\Promise\PromiseInterface;
+use Tutelar\Mesh\MeshAuditTrail;
 use Tutelar\Moderation\CaseBook;
 use Tutelar\Support\Mention;
 use Tutelar\Support\Permissions;
@@ -123,7 +124,10 @@ final class Applications implements Module
      */
     private array $actioned = [];
 
-    public function __construct(private readonly ?CaseBook $cases = null) {}
+    public function __construct(
+        private readonly ?CaseBook $cases = null,
+        private readonly ?MeshAuditTrail $audit = null,
+    ) {}
 
     public function name(): string
     {
@@ -418,8 +422,12 @@ final class Applications implements Module
             ->then(fn() => $this->fetchRequest($guild, $requestId))
             ->then(fn(GuildJoinRequest $r) => $r->action($approve, $reason))
             ->then(
-                function () use ($interaction, $requestId, $approve, $actor, $reason) {
+                function () use ($interaction, $guild, $requestId, $approve, $actor, $reason) {
                     $this->remember($this->actioned, $requestId);
+                    $this->audit?->record($actor, $approve ? 'applications.approve' : 'applications.deny', 'control', 'ok', [
+                        'guild_id' => (string) $guild->id,
+                        'request_id' => $requestId,
+                    ]);
 
                     // The card keeps its embed; the owner ping is replaced by
                     // the decision and the buttons go dead, so a settled
@@ -503,6 +511,10 @@ final class Applications implements Module
             'require_clean_record' => $arg('clean_record') ?? $current['require_clean_record'],
         ]);
         $bot->getStore()->moduleSet('applications', "rules:{$guild->id}", $rules);
+        $this->audit?->record((string) ($interaction->user->id ?? ''), 'applications.rules', 'control', 'ok', [
+            'guild_id' => (string) $guild->id,
+            'auto' => $rules['auto'],
+        ]);
 
         return $interaction->respondWithMessage(
             Tutelar::reply(false)->setContent("✅ Updated.\n\n" . $this->summaryFor($bot, $guild, $rules)),
@@ -522,6 +534,10 @@ final class Applications implements Module
 
         $targets = self::selectedTargets($ci);
         $bot->getStore()->moduleSet('applications', "notify:{$guild->id}", $targets);
+        $this->audit?->record((string) ($ci->user->id ?? ''), 'applications.notify', 'control', 'ok', [
+            'guild_id' => (string) $guild->id,
+            'target_count' => count($targets),
+        ]);
 
         return $ci->updateMessage($this->notifyMessage($bot, $guild, $targets));
     }

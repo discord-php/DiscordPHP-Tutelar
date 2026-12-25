@@ -25,6 +25,7 @@ use Discord\Parts\Permissions\RolePermission;
 use Discord\Repository\Interaction\GlobalCommandRepository;
 use React\Promise\PromiseInterface;
 use Tutelar\GuildConfig;
+use Tutelar\Mesh\MeshAuditTrail;
 use Tutelar\Support\Permissions;
 use Tutelar\Tutelar;
 
@@ -64,6 +65,8 @@ final class Configuration implements Module
             'blurb' => 'Numbered moderation cases (warn / kick / ban / timeout / purge / lock). Falls back to the log channel when unset.',
         ],
     ];
+
+    public function __construct(private readonly ?MeshAuditTrail $audit = null) {}
 
     public function name(): string
     {
@@ -173,6 +176,11 @@ final class Configuration implements Module
         }
 
         $bot->getStore()->setGuildChannel($guild->id, $setting, $channelId);
+        $this->audit?->record((string) ($interaction->user->id ?? ''), 'config.set', 'control', 'ok', [
+            'guild_id' => (string) $guild->id,
+            'setting' => $setting,
+            'channel_id' => $channelId,
+        ]);
 
         $line = sprintf('✅ **%s** is now <#%s>.', self::SETTINGS[$setting]['label'], $channelId);
 
@@ -194,6 +202,10 @@ final class Configuration implements Module
         }
 
         $bot->getStore()->clearGuildChannel($guild->id, $setting);
+        $this->audit?->record((string) ($interaction->user->id ?? ''), 'config.unset', 'control', 'ok', [
+            'guild_id' => (string) $guild->id,
+            'setting' => $setting,
+        ]);
         $fallback = $bot->getConfig()->guild($guild->id)->channel($setting);
         $tail = $fallback !== null
             ? sprintf(' It falls back to the config.json default, <#%s>.', $fallback)
@@ -208,6 +220,9 @@ final class Configuration implements Module
     private function reset(Tutelar $bot, Interaction $interaction, Guild $guild): PromiseInterface
     {
         $bot->getStore()->forgetGuild($guild->id);
+        $this->audit?->record((string) ($interaction->user->id ?? ''), 'config.reset', 'control', 'ok', [
+            'guild_id' => (string) $guild->id,
+        ]);
 
         return $interaction->respondWithMessage(
             Tutelar::reply(false)->setContent('♻️ Cleared every runtime override for this server — back to the `config.json` defaults.'),

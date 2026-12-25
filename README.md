@@ -127,14 +127,46 @@ top role isn't below yours).
 
 Set `guilds.<id>.channels.modlog` in `config.json` (it falls back to `log`).
 
+## Rigmesh integration
+
+Tutelar integrates the Rigmesh stack (`rigmesh-protocol`, `rigmesh-security`, `rigmesh-transport`, `rigmesh-storage`, `rigmesh-ram`, and `rigmesh-discord`) in a fail-soft container (`src/Tutelar/Mesh/`). The bot boots normally even if no local Rigmesh daemon is running.
+
+- **Zero-Redis RAM cache** (`MeshCacheFactory`): backs DiscordPHP's `CacheConfig` with `VirtualRamPool`, `LocalRamSlab`, `MemoryPressureMonitor`, and optional XChaCha20-Poly1305 `EncryptedSpillStore` (`compress: false` to avoid double compression).
+- **Ed25519 signed audit trail** (`MeshAuditTrail`): persists an atomic `0600` bot identity (`var/rigmesh-identity.json`) and hash-chained JSONL receipts (`var/rigmesh-audit.jsonl`) for moderation, application, onboarding, and config changes.
+- **Chunk-verified state backup** (`MeshStateBackup`): allowlists **only** `state.json`, `moderation.json`, and `rigmesh-audit.jsonl` via `CheckpointSyncService` + `LocalChunkStore` with `save_complete.txt` gating (`.env`, `config.json`, and `rigmesh-identity.json` are always excluded).
+- **Loopback RM01 IPC** (`RigmeshBridge`): async ReactPHP client talking strictly to `127.0.0.1` via `<stateDir>/ipc.json` (`rigmesh.ipc.v1`) and sibling `ipc-token` (refuses symlinks, never logs tokens).
+- **Shard coordinator & voice offload** (`MeshRuntime`): registers and heartbeats the local shard in `RigmeshShardCoordinator`, keeps `MeshVoiceOffloadBridge` ready (disabled while `disableVoiceClient` is `true`), and gates owner-only ops via `AuthorizationGate`.
+
+`/mesh` slash commands (Manage Server or `OWNER_ID`; `backup`, `shards restart_plan`, and `job submit/cancel` are strictly owner-only):
+
+```text
+/mesh status
+/mesh metrics [peer]
+/mesh peers
+/mesh cache
+/mesh shards [restart_plan:true]
+/mesh audit
+/mesh backup
+/mesh job action:<status|logs|submit|cancel> [job_id] [workload_id] [params_json]
+/mesh selftest
+```
+
+Standalone offline/loopback CLI self-test (no Discord token required):
+
+```bash
+php bin/rigmesh-selftest.php
+php bin/rigmesh-selftest.php --state-dir /path/to/rigmesh-state --json
+```
+
 ## Setup
 
-Requires PHP 8.3+ and the sibling `../DiscordPHP` and `../DiscordPHP-Http`
-checkouts (wired as Composer path repos).
+Requires **PHP 8.6+** (with `ext-sodium` and `ext-zlib`) and the sibling `../DiscordPHP`, `../DiscordPHP-Http`, and `../DiscordPHP-EventLogger` checkouts (wired as Composer path repos).
+
+> **Note:** `phpacker.json` currently targets `"php": "8.4"`. Standalone PHPacker binary packaging will need updating once PHPacker PHP 8.6 builds are configured.
 
 ```bash
 cp env.example .env          # then edit
-COMPOSER_ROOT_VERSION=dev-main composer install
+COMPOSER_ROOT_VERSION=dev-main composer update
 php bot.php
 ```
 
@@ -143,13 +175,20 @@ php bot.php
 | var | meaning |
 | --- | --- |
 | `TOKEN` | **required** — bot token |
-| `OWNER_ID` | owner Discord id (owner-only commands) |
+| `OWNER_ID` | owner Discord id (unlocks owner-only commands, including `/mesh backup`, `restart_plan`, `job submit/cancel`) |
 | `TUTELAR_CONFIG` | config file path (default `config.json`) |
 | `TUTELAR_STATE_PATH` | state file path (default `var/state.json`) |
+| `RIGMESH_ENABLED` | enable/disable Rigmesh integration (default `true`) |
+| `RIGMESH_STATE_DIR` | local Rigmesh daemon state dir holding `ipc.json` + `ipc-token` (defaults to `%LOCALAPPDATA%\Rigmesh\state` or `~/.config/rigmesh/state`; `RIGMESH_IPC_STATE` overrides) |
+| `RIGMESH_RAM_CACHE` | back DiscordPHP `CacheConfig` with `rigmesh-ram` (default `true`) |
+| `RIGMESH_RAM_MB` | RAM slab size in MiB, clamped `16..4096` (default `128`) |
+| `RIGMESH_SHARD_ID` / `RIGMESH_SHARD_COUNT` / `RIGMESH_PEER_ID` | shard coordinator identity |
+| `RIGMESH_VOICE_OFFLOAD` | opt-in voice offload bridge (default `false`) |
+| `RIGMESH_TIMEOUT_SECONDS` | loopback RM01 IPC timeout, clamped `0.2..15.0` (default `3.0`) |
 
 `config.json` (committable — no secrets) holds `github`, the `presence` rotation
 list + `presence_interval`, and per-guild `channels` / `roles` defaults keyed by
-guild id:
+guild id (plus optional `"rigmesh": { ... }` overrides):
 
 ```jsonc
 {
@@ -164,8 +203,7 @@ guild id:
 
 `EventLogger` stays inert for a guild until `channels.log` is set here. The
 `Store` (`var/state.json`) can layer runtime overrides on top of these defaults;
-the command that would edit them at runtime is still on the to-do list, so for
-now edit `config.json` and restart.
+`/config` updates them at runtime from Discord.
 
 **Privileged intents:** `bot.php` requests `GUILD_MEMBERS` and `MESSAGE_CONTENT`
 — enable both for the application in the Discord Developer Portal, or the gateway
@@ -175,9 +213,10 @@ will refuse the connection.
 
 ```bash
 vendor/bin/phpunit
+composer rigmesh:selftest
 ```
 
-Pure logic only — no gateway, no network. `phpunit.xml` runs strict
+Pure logic and loopback-only tests — no gateway, no external network. `phpunit.xml` runs strict
 (`beStrictAboutCoversAnnotation`, `failOnRisky`, `failOnWarning`); every test
 method carries a `@covers`.
 

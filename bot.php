@@ -18,6 +18,8 @@ use Monolog\Formatter\LineFormatter;
 use Monolog\Handler\StreamHandler;
 use Monolog\Level;
 use Monolog\Logger;
+use Tutelar\Mesh\MeshConfig;
+use Tutelar\Mesh\MeshRuntime;
 use Tutelar\Moderation\CaseBook;
 use Tutelar\Support\Filesystem;
 use Tutelar\Modules\Applications;
@@ -25,6 +27,7 @@ use Tutelar\Modules\Configuration;
 use Tutelar\Modules\EventLogger;
 use Tutelar\Modules\Help;
 use Tutelar\Modules\MemberJson;
+use Tutelar\Modules\MeshModule;
 use Tutelar\Modules\Moderation;
 use Tutelar\Modules\ModPanel;
 use Tutelar\Modules\Onboarding;
@@ -102,8 +105,10 @@ set_rejection_handler(static function (\Throwable $e) use ($logger): void {
 
 $configPath = getenv('TUTELAR_CONFIG') ?: ($baseDir . '/config.json');
 $statePath = getenv('TUTELAR_STATE_PATH') ?: ($baseDir . '/var/state.json');
+$moderationPath = getenv('TUTELAR_MODERATION_PATH') ?: ($baseDir . '/var/moderation.json');
 
 $config = Config::load($configPath, $_ENV + getenv());
+$meshConfig = $config->mesh ?? MeshConfig::fromArray([], $_ENV + getenv());
 
 // One filesystem for both stores: asynchronous where the host has ext-uv or
 // ext-eio, durable and blocking where it does not. Either way a save never
@@ -112,13 +117,23 @@ $filesystem = Filesystem::create();
 
 $store = new Store($statePath, $filesystem);
 
+$meshRuntime = MeshRuntime::create(
+    config: $meshConfig,
+    baseDir: $baseDir,
+    ownerId: $config->ownerId,
+    statePath: $statePath,
+    moderationPath: $moderationPath,
+    logger: $logger,
+);
+$auditTrail = $meshRuntime->auditTrail();
+
 // GUILD_MEMBERS and MESSAGE_CONTENT are privileged — enable them for the
 // application in the Discord Developer Portal or the gateway will refuse the
 // connection. They power EventLogger's member events and message diffs, and
 // GUILD_MEMBERS also carries the join-request events Applications listens for
 // (Discord additionally only sends those to a bot holding Kick Members);
 // GUILD_MODERATION (ban add/remove) is not privileged.
-$bot = new Tutelar($config, $store, [
+$discordOptions = [
     'logger' => $logger,
     'intents' => Intents::getDefaultIntents()
         | Intents::GUILD_MEMBERS
@@ -126,38 +141,57 @@ $bot = new Tutelar($config, $store, [
         | Intents::MESSAGE_CONTENT,
     'disableVoiceClient' => true,
     'loadAllMembers' => false,
-]);
+];
+if (($meshCacheConfig = $meshRuntime->cacheConfig()) !== null) {
+    $discordOptions['cache'] = $meshCacheConfig;
+}
 
-$caseBook = new CaseBook(getenv('TUTELAR_MODERATION_PATH') ?: ($baseDir . '/var/moderation.json'), $filesystem);
+$bot = new Tutelar($config, $store, $discordOptions);
+
+$caseBook = new CaseBook($moderationPath, $filesystem);
 
 // Read before the gateway existed, so it is reported once there is a log
 // and an owner to tell.
 $bot->addStartupWarnings('moderation history', $caseBook->warnings());
 
-$moderation = new Moderation($caseBook);
+$moderation = new Moderation($caseBook, $auditTrail);
 $tickets = new Tickets($moderation);
 
 $bot
     ->addModule(new PresenceRotator())
     ->addModule(new SlashCommands())
     ->addModule(new Help())
-    ->addModule(new Configuration())
-    ->addModule(new Onboarding())
-    ->addModule(new Applications($caseBook))
+    ->addModule(new Configuration($auditTrail))
+    ->addModule(new Onboarding($auditTrail))
+    ->addModule(new Applications($caseBook, $auditTrail))
     ->addModule(new MemberJson())
     ->addModule($moderation)
     ->addModule($tickets)
     ->addModule(new ModPanel($moderation, $tickets))
-    ->addModule(new EventLogger());
+    ->addModule(new EventLogger())
+    ->addModule(new MeshModule($meshRuntime));
+
+$cleanedUp = false;
+$shutdown = static function () use (&$cleanedUp, $store, $caseBook, $meshRuntime, $logger): void {
+    if ($cleanedUp) {
+        return;
+    }
+    $cleanedUp = true;
+    $logger->info('[tutelar] shutting down');
+    $store->flush();
+    $caseBook->flush();
+    $meshRuntime->shutdown();
+};
+
+// Cross-OS shutdown hook so Windows (no pcntl) still flushes stores and zeroizes RAM cache.
+register_shutdown_function($shutdown);
 
 // Ctrl-C has to put a queued write on the disk: once the loop stops, it would
 // never run, and the change somebody just made would be the one lost.
 foreach ([\defined('SIGINT') ? SIGINT : null, \defined('SIGTERM') ? SIGTERM : null] as $signal) {
     if ($signal !== null && function_exists('pcntl_signal')) {
-        $bot->getLoop()->addSignal($signal, static function () use ($bot, $store, $caseBook, $logger): void {
-            $logger->info('[tutelar] shutting down');
-            $store->flush();
-            $caseBook->flush();
+        $bot->getLoop()->addSignal($signal, static function () use ($shutdown, $bot): void {
+            $shutdown();
             $bot->close();
         });
     }
