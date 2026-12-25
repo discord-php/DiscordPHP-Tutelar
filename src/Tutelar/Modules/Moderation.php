@@ -223,7 +223,7 @@ final class Moderation implements Module
                 default => resolve(null),
             };
 
-            return $auto->then(function () use ($bot, $guild, $userId, $i, $step, $count, $tail) {
+            return $auto->then(function () use ($bot, $guild, $userId, $i, $step, $count, $tail, $case) {
                 $autoCase = $this->cases->add(
                     $guild->id,
                     $step['action'],
@@ -234,8 +234,8 @@ final class Moderation implements Module
                 );
                 $this->postCase($bot, $guild, $autoCase);
 
-                return $i->updateOriginalResponse(Tutelar::reply(false)->setContent("⚠️ Warned <@{$userId}>{$tail} · case #" . ($autoCase['id'] - 1)));
-            }, fn(\Throwable $e) => $i->updateOriginalResponse(Tutelar::reply(false)->setContent("⚠️ Warned <@{$userId}>{$tail}, but the auto-{$step['action']} failed: {$e->getMessage()}")));
+                return $i->updateOriginalResponse(Tutelar::reply(false)->setContent("⚠️ Warned <@{$userId}>{$tail} · case #{$case['id']} (auto-case #{$autoCase['id']})"));
+            }, fn(\Throwable $e) => $i->updateOriginalResponse(Tutelar::reply(false)->setContent("⚠️ Warned <@{$userId}>{$tail} · case #{$case['id']}, but the auto-{$step['action']} failed: {$e->getMessage()}")));
         }
 
         return $i->updateOriginalResponse(Tutelar::reply(false)->setContent("⚠️ Warned <@{$userId}>{$tail} · case #{$case['id']}"));
@@ -456,7 +456,15 @@ final class Moderation implements Module
             }
 
             return $channel->deleteMessages($keep, 'Purge by ' . $i->user->id)->then(
-                fn() => $i->updateOriginalResponse(Tutelar::reply(false)->setContent('🧹 Deleted ' . count($keep) . ' message(s).')),
+                function () use ($i, $guild, $channel, $keep) {
+                    $this->audit?->record((string) ($i->user->id ?? ''), 'mod.purge', 'control', 'ok', [
+                        'guild_id' => (string) $guild->id,
+                        'channel_id' => (string) $channel->id,
+                        'deleted_count' => count($keep),
+                    ]);
+
+                    return $i->updateOriginalResponse(Tutelar::reply(false)->setContent('🧹 Deleted ' . count($keep) . ' message(s).'));
+                },
                 fn(\Throwable $e) => $i->updateOriginalResponse(Tutelar::reply(false)->setContent("Purge failed: {$e->getMessage()} (messages older than 14 days can't be bulk-deleted).")),
             );
         }, fn(\Throwable $e) => $i->updateOriginalResponse(Tutelar::reply(false)->setContent("Couldn't read the channel: {$e->getMessage()}")));
@@ -473,7 +481,15 @@ final class Moderation implements Module
         $channel->rate_limit_per_user = $seconds;
 
         return $guild->channels->save($channel)->then(
-            fn() => $i->updateOriginalResponse(Tutelar::reply(false)->setContent($seconds === 0 ? '🐢 Slowmode off.' : "🐢 Slowmode set to {$seconds}s.")),
+            function () use ($i, $guild, $channel, $seconds) {
+                $this->audit?->record((string) ($i->user->id ?? ''), 'mod.slowmode', 'control', 'ok', [
+                    'guild_id' => (string) $guild->id,
+                    'channel_id' => (string) $channel->id,
+                    'seconds' => $seconds,
+                ]);
+
+                return $i->updateOriginalResponse(Tutelar::reply(false)->setContent($seconds === 0 ? '🐢 Slowmode off.' : "🐢 Slowmode set to {$seconds}s."));
+            },
             fn(\Throwable $e) => $i->updateOriginalResponse(Tutelar::reply(false)->setContent("Couldn't set slowmode: {$e->getMessage()}")),
         );
     }
@@ -598,7 +614,11 @@ final class Moderation implements Module
         };
 
         return $applied->then(function () use ($bot, $guild, $kind, $targetId, $modId, $reason, $seconds): array {
-            $case = $this->cases->add($guild->id, $kind, $targetId, $modId, $reason, $kind === 'timeout' ? $seconds : null);
+            if (in_array($kind, ['unban', 'untimeout'], true)) {
+                $this->cases->clearReversal($guild->id, $targetId);
+            }
+            $expiresIn = in_array($kind, ['ban', 'timeout'], true) ? $seconds : null;
+            $case = $this->cases->add($guild->id, $kind, $targetId, $modId, $reason, $expiresIn);
             $this->postCase($bot, $guild, $case);
 
             return $case;

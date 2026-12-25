@@ -485,7 +485,10 @@ final class RigmeshBridge
             ];
         }
 
-        $sanitized = PrivacySanitizer::sanitizeArray($header);
+        $sanitized = self::scrubValue(PrivacySanitizer::sanitizeArray($header), $token);
+        if (! is_array($sanitized)) {
+            $sanitized = [];
+        }
         $sanitized['ok'] = ($sanitized['ok'] ?? true) === true;
         $sanitized['offline'] = false;
         $sanitized['op'] = $op;
@@ -519,6 +522,10 @@ final class RigmeshBridge
         if (is_link($infoPath) || ! is_file($infoPath) || ! is_readable($infoPath)) {
             return null;
         }
+        $infoSize = @filesize($infoPath);
+        if ($infoSize === false || $infoSize > 65536) {
+            return null;
+        }
 
         $rawInfo = @file_get_contents($infoPath);
         if (! is_string($rawInfo)) {
@@ -539,6 +546,8 @@ final class RigmeshBridge
             || ! is_int($info['pid'] ?? null) || $info['pid'] < 1
             || ! is_string($info['token_file'] ?? null)
             || $info['token_file'] === ''
+            || $info['token_file'] === '.'
+            || str_contains($info['token_file'], "\0")
             || $info['token_file'] !== basename($info['token_file'])
             || str_contains($info['token_file'], '/')
             || str_contains($info['token_file'], '\\')
@@ -550,6 +559,10 @@ final class RigmeshBridge
         $tokenPath = $dir . DIRECTORY_SEPARATOR . $info['token_file'];
         clearstatcache(true, $tokenPath);
         if (is_link($tokenPath) || ! is_file($tokenPath) || ! is_readable($tokenPath)) {
+            return null;
+        }
+        $tokenSize = @filesize($tokenPath);
+        if ($tokenSize === false || $tokenSize > 1024) {
             return null;
         }
 
@@ -567,6 +580,23 @@ final class RigmeshBridge
             'pid' => $info['pid'],
             'token' => $token,
         ];
+    }
+
+    private static function scrubValue(mixed $value, string $token): mixed
+    {
+        if (is_string($value)) {
+            return self::scrubMessage($value, $token);
+        }
+        if (is_array($value)) {
+            $out = [];
+            foreach ($value as $k => $v) {
+                $out[$k] = self::scrubValue($v, $token);
+            }
+
+            return $out;
+        }
+
+        return $value;
     }
 
     private static function scrubMessage(string $message, string $token): string

@@ -228,6 +228,23 @@ final class JsonFileTest extends TestCase
         $this->assertSame(['n' => 1], $this->file()->load());
     }
 
+    public function testStaleInFlightAsyncWriteDoesNotOverwriteNewerFlush(): void
+    {
+        $adapter = new DeferredAdapter();
+        $file = new JsonFile($this->path, Filesystem::with($adapter, 'deferred'));
+
+        $file->save(['n' => 1]); // starts async write (gen 1)
+        $file->save(['n' => 2]); // queued (dirty)
+        $this->assertTrue($file->flush()); // synchronously writes n=2 (gen 2)
+        $this->assertSame(['n' => 2], $this->file()->load());
+
+        // Now gen 1's deferred write completes; it must NOT overwrite n=2.
+        $adapter->settle();
+
+        $this->assertSame(['n' => 2], $this->file()->load());
+        $this->assertSame([], glob($this->dir . '/*.tmp'));
+    }
+
     public function testFlushIsANoOpWhenNothingHasBeenSaved(): void
     {
         $this->assertTrue($this->file()->flush());

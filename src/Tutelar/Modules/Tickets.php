@@ -35,6 +35,7 @@ use Discord\Parts\OAuth\Application;
 use Discord\Parts\User\Member;
 use Discord\WebSockets\Event;
 use React\Promise\PromiseInterface;
+use Tutelar\Mesh\MeshAuditTrail;
 use Tutelar\Support\Permissions;
 use Tutelar\Support\Text;
 use Tutelar\Tutelar;
@@ -88,7 +89,10 @@ final class Tickets implements Module
     /** What an added subject may do (read + talk, no embeds/files). */
     private const GUEST_ALLOW = self::P_VIEW | self::P_SEND | self::P_HISTORY;
 
-    public function __construct(private readonly Moderation $moderation) {}
+    public function __construct(
+        private readonly Moderation $moderation,
+        private readonly ?MeshAuditTrail $audit = null,
+    ) {}
 
     public function name(): string
     {
@@ -235,6 +239,13 @@ final class Tickets implements Module
                 ],
             ];
             $bot->getStore()->moduleSet('tickets', (string) $channel->id, $ticket);
+            $this->audit?->record($ctx['openerId'] !== '' ? $ctx['openerId'] : 'system', 'tickets.open', 'control', 'ok', [
+                'guild_id' => (string) $guild->id,
+                'channel_id' => (string) $channel->id,
+                'seq' => $seq,
+                'kind' => $ctx['kind'],
+                'subject_id' => $ctx['subjectId'],
+            ]);
 
             return $channel->sendMessage($this->openingCard($ticket))->then(static fn() => $channel);
         });
@@ -286,10 +297,17 @@ final class Tickets implements Module
                     return $ci->updateOriginalResponse(Tutelar::reply(false)->setContent("<@{$subjectId}> is not in this server."));
                 }
 
-                return $channel->setPermissions($m, ['view_channel', 'send_messages', 'read_message_history'], [], 'Ticket: add subject')->then(function () use ($bot, $ci, $channel, $ticket, $subjectId) {
-                    $actor = '<@' . ($ci->user->id ?? '?') . '>';
+                return $channel->setPermissions($m, ['view_channel', 'send_messages', 'read_message_history'], [], 'Ticket: add subject')->then(function () use ($bot, $ci, $guild, $channel, $ticket, $subjectId) {
+                    $actorId = (string) ($ci->user->id ?? '');
+                    $actor = '<@' . ($actorId !== '' ? $actorId : '?') . '>';
                     $this->appendLog($bot, $ticket, $actor, "added <@{$subjectId}> to the channel");
-                    $channel->sendMessage($this->note("➕ {$actor} added <@{$subjectId}> to this ticket — they can see and reply here now.", true));
+                    $this->audit?->record($actorId !== '' ? $actorId : 'system', 'tickets.add_subject', 'control', 'ok', [
+                        'guild_id' => (string) $guild->id,
+                        'channel_id' => (string) $channel->id,
+                        'subject_id' => $subjectId,
+                    ]);
+                    $channel->sendMessage($this->note("➕ {$actor} added <@{$subjectId}> to this ticket — they can see and reply here now.", true))
+                        ->then(null, static fn() => null);
 
                     return $ci->updateOriginalResponse(Tutelar::reply()->setContent("Added <@{$subjectId}> to the channel."));
                 }, fn(\Throwable $e) => $ci->updateOriginalResponse(Tutelar::reply(false)->setContent('Could not add them: ' . Text::clip($e->getMessage(), 200))));
@@ -334,7 +352,8 @@ final class Tickets implements Module
                         $this->appendLog($bot, $ticket, $actor, "warned <@{$subjectId}>{$tail} — {$reason}");
                         $channel = $bot->getChannel((string) $ticket['channelId']);
                         if ($channel instanceof Channel) {
-                            $channel->sendMessage($this->note("⚠️ {$actor} warned <@{$subjectId}>{$tail}.\n> " . Text::clip($reason, 900), true));
+                            $channel->sendMessage($this->note("⚠️ {$actor} warned <@{$subjectId}>{$tail}.\n> " . Text::clip($reason, 900), true))
+                                ->then(null, static fn() => null);
                         }
 
                         return $modalI->respondWithMessage(Tutelar::reply()->setContent("Warned <@{$subjectId}>{$tail}."), true);
@@ -378,7 +397,12 @@ final class Tickets implements Module
      */
     private function close(Tutelar $bot, Interaction $interaction, Guild $guild, array $ticket, string $note): PromiseInterface
     {
-        $actor = '<@' . ($interaction->user->id ?? '?') . '>';
+        $latest = $bot->getStore()->moduleGet('tickets', (string) $ticket['channelId']);
+        if (is_array($latest)) {
+            $ticket = $latest;
+        }
+        $actorId = (string) ($interaction->user->id ?? '');
+        $actor = '<@' . ($actorId !== '' ? $actorId : '?') . '>';
         $now = time();
         $ticket['log'][] = self::entry($now, $actor, 'closed the ticket' . ($note !== '' ? " — {$note}" : ''));
         $ticket['closed'] = $now;
@@ -403,8 +427,13 @@ final class Tickets implements Module
             )
             : reject(new \RuntimeException('no mod-log / log channel is configured for the transcript'));
 
-        return $deliver->then(function () use ($bot, $interaction, $ticket) {
+        return $deliver->then(function () use ($bot, $interaction, $guild, $ticket, $actorId) {
             $bot->getStore()->moduleSet('tickets', (string) $ticket['channelId'], null);
+            $this->audit?->record($actorId !== '' ? $actorId : 'system', 'tickets.close', 'control', 'ok', [
+                'guild_id' => (string) $guild->id,
+                'channel_id' => (string) $ticket['channelId'],
+                'seq' => (int) ($ticket['seq'] ?? 0),
+            ]);
             $channel = $bot->getChannel((string) $ticket['channelId']);
             $done = $channel instanceof Channel
                 ? $channel->delete('Ticket closed')

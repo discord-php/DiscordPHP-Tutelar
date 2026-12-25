@@ -147,10 +147,17 @@ final class Store
         return $this->data['modules'][$module][$key] ?? $default;
     }
 
-    /** Writes a module's scratch value and persists. */
+    /** Writes a module's scratch value and persists (`null` removes the key). */
     public function moduleSet(string $module, string $key, mixed $value): void
     {
-        $this->data['modules'][$module][$key] = $value;
+        if ($value === null) {
+            if (! array_key_exists($key, $this->data['modules'][$module] ?? [])) {
+                return;
+            }
+            unset($this->data['modules'][$module][$key]);
+        } else {
+            $this->data['modules'][$module][$key] = $value;
+        }
         $this->save();
     }
 

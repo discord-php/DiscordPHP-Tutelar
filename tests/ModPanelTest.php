@@ -79,4 +79,24 @@ final class ModPanelTest extends TestCase
         $this->assertLessThanOrEqual(25, Moderation::CASE_LIST_LIMIT);
         $this->assertLessThanOrEqual(5, (int) ceil(Moderation::CASE_LIST_LIMIT / 5));
     }
+
+    public function testResolveTimeoutSecondsHandlesValidAndMalformedDurations(): void
+    {
+        $valid = ModPanel::resolveTimeoutSeconds('2h');
+        $this->assertSame(7200, $valid['seconds']);
+        $this->assertNull($valid['error']);
+
+        $malformed = ModPanel::resolveTimeoutSeconds('banana');
+        $this->assertNull($malformed['seconds']);
+        $this->assertNotNull($malformed['error']);
+        $this->assertStringContainsString('Not a duration', $malformed['error']);
+
+        $perm = ModPanel::resolveTimeoutSeconds('perm');
+        $this->assertNull($perm['seconds']);
+        $this->assertNotNull($perm['error']);
+
+        $empty = ModPanel::resolveTimeoutSeconds('');
+        $this->assertNull($empty['seconds']);
+        $this->assertNotNull($empty['error']);
+    }
 }
