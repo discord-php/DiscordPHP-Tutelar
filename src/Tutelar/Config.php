@@ -13,6 +13,8 @@ declare(strict_types=1);
 
 namespace Tutelar;
 
+use Tutelar\Mesh\MeshConfig;
+
 /**
  * Read-only bot configuration, loaded once from a JSON file (default
  * `config.json`). This is the static half — identity, links, the presence
@@ -33,6 +35,7 @@ final class Config
      * @param list<array{name: string, type: int, state?: string}> $presence         Rotating activity list; `type` is an Activity type (0-5), `state` a presence status.
      * @param int                                                  $presenceInterval Seconds between presence changes.
      * @param array<string, GuildConfig>                           $guilds           Per-guild defaults, keyed by guild id.
+     * @param MeshConfig|null                                      $mesh             Optional Rigmesh integration configuration.
      */
     public function __construct(
         public readonly string $token,
@@ -41,6 +44,7 @@ final class Config
         public readonly array $presence,
         public readonly int $presenceInterval,
         public readonly array $guilds,
+        public readonly ?MeshConfig $mesh = null,
     ) {}
 
     /**
@@ -70,6 +74,8 @@ final class Config
             $guilds[(string) $id] = GuildConfig::fromArray(is_array($g) ? $g : []);
         }
 
+        $meshRaw = is_array($data['rigmesh'] ?? null) ? $data['rigmesh'] : [];
+
         return new self(
             $token,
             ($env['OWNER_ID'] ?? $data['owner_id'] ?? null) ?: null,
@@ -77,6 +83,7 @@ final class Config
             self::normalisePresence($data['presence'] ?? []),
             (int) ($data['presence_interval'] ?? 120),
             $guilds,
+            MeshConfig::fromArray($meshRaw, $env),
         );
     }
 

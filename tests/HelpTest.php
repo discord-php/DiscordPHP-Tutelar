@@ -39,7 +39,7 @@ final class HelpTest extends TestCase
     public function testAManagerSeesOnboardingApplicationsAndConfigButNotModeration(): void
     {
         // Manage Server is not one of the moderation permissions on its own.
-        $this->assertSame(['everyone', 'manager', 'manager', 'manager'], $this->titles(isModerator: false, isManager: true));
+        $this->assertSame(['everyone', 'manager', 'manager', 'manager', 'manager'], $this->titles(isModerator: false, isManager: true));
     }
 
     public function testAnAdministratorSeesEverySection(): void

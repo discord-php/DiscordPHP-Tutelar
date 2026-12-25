@@ -24,6 +24,7 @@ use Discord\Parts\Interactions\Interaction;
 use Discord\Parts\OAuth\Application;
 use Discord\Repository\Interaction\GlobalCommandRepository;
 use React\Promise\PromiseInterface;
+use Tutelar\Mesh\MeshAuditTrail;
 use Tutelar\Support\Permissions;
 use Tutelar\Support\Text;
 use Tutelar\Tutelar;
@@ -57,6 +58,8 @@ final class Onboarding implements Module
 
     /** Discord allows 25 embed fields; one is spent on "Auto opt-in channels". */
     private const MAX_PROMPT_FIELDS = 24;
+
+    public function __construct(private readonly ?MeshAuditTrail $audit = null) {}
 
     public function name(): string
     {
@@ -135,9 +138,16 @@ final class Onboarding implements Module
         // Discord's Modify Guild Onboarding takes each field as optional, so
         // sending only `enabled` leaves the prompts and opt-in channels intact.
         return $guild->modifyOnboarding(['enabled' => $enabled], 'Tutelar /onboarding by ' . $interaction->user->id)->then(
-            fn() => $interaction->updateOriginalResponse(
-                Tutelar::reply(false)->setContent($enabled ? '✅ Onboarding is now **on**.' : '✅ Onboarding is now **off**.'),
-            ),
+            function () use ($interaction, $guild, $enabled) {
+                $this->audit?->record((string) ($interaction->user->id ?? ''), $enabled ? 'onboarding.enable' : 'onboarding.disable', 'control', 'ok', [
+                    'guild_id' => (string) $guild->id,
+                    'enabled' => $enabled,
+                ]);
+
+                return $interaction->updateOriginalResponse(
+                    Tutelar::reply(false)->setContent($enabled ? '✅ Onboarding is now **on**.' : '✅ Onboarding is now **off**.'),
+                );
+            },
             fn(\Throwable $e) => $interaction->updateOriginalResponse(
                 Tutelar::reply(false)->setContent(self::describeToggleError($e->getMessage(), $enabled)),
             ),

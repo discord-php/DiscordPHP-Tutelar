@@ -116,6 +116,18 @@ final class Help implements Module
                 'Nothing here needs a file on the host — it\'s all set from Discord and persists across restarts.',
             ],
         ],
+        [
+            'tier' => 'manager',
+            'title' => 'Rigmesh — `/mesh` (needs Manage Server; mutating ops owner-only)',
+            'lines' => [
+                '`/mesh status` · `/mesh metrics [peer]` · `/mesh peers` — local Rigmesh daemon status, host metrics, and peer summary.',
+                '`/mesh cache` · `/mesh audit` — RAM pool/spill stats and Ed25519 hash-chained audit trail integrity check.',
+                '`/mesh shards [restart_plan]` — shard coordinator stats; `restart_plan:true` is owner-only.',
+                '`/mesh backup` — allowlisted SHA-256 chunked state backup (owner-only; never includes `.env`, `config.json`, or keys).',
+                '`/mesh job <status|logs|submit|cancel>` — query or control daemon jobs (`submit`/`cancel` owner-only).',
+                '`/mesh selftest` — live self-test across RAM cache, audit, shards, voice offload, storage backup, and local IPC.',
+            ],
+        ],
     ];
 
     public function name(): string
